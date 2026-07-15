@@ -21,16 +21,15 @@ const App = () => {
   const [taxPercent, setTaxPercent] = useState(10);
   const [servicePercent, setServicePercent] = useState(5);
   
-  const [discountType, setDiscountType] = useState('percent'); // 'percent' atau 'nominal'
+  const [discountType, setDiscountType] = useState('percent');
   const [discountValue, setDiscountValue] = useState(0);
   
-  const [otherFeeType, setOtherFeeType] = useState('nominal'); // 'percent' atau 'nominal'
+  const [otherFeeType, setOtherFeeType] = useState('nominal');
   const [otherFeeValue, setOtherFeeValue] = useState(0);
   const [otherFeeName, setOtherFeeName] = useState('Ongkir/Packing');
 
-  // State Pengaturan Tambahan (Pembagian Biaya & Pembulatan)
-  const [feeSplitMethod, setFeeSplitMethod] = useState('rata'); // 'rata' atau 'proporsional'
-  const [roundingTarget, setRoundingTarget] = useState(0); // 0, 100, 500, 1000
+  const [feeSplitMethod, setFeeSplitMethod] = useState('rata');
+  const [roundingTarget, setRoundingTarget] = useState(0);
 
   // State Fitur UI (Scanner, History, Toast)
   const [showScanner, setShowScanner] = useState(false);
@@ -54,7 +53,7 @@ const App = () => {
     }
   }, []);
 
-  // Helper untuk menampilkan notifikasi (pengganti alert)
+  // Helper untuk menampilkan notifikasi
   const showToast = (message, type = 'success') => {
     setToast({ show: true, message, type });
     setTimeout(() => setToast({ show: false, message: '', type: 'success' }), 3000);
@@ -103,6 +102,84 @@ const App = () => {
     }));
   };
 
+  // Fungsi Scanner OCR Nyata menggunakan Tesseract.js (dinamis tanpa npm install)
+  const handleImageUpload = (e) => {
+    const file = e.target.files[0];
+    if (!file) return;
+
+    const imageUrl = URL.createObjectURL(file);
+    setScannedImage(imageUrl);
+    setIsScanning(true);
+
+    const recognizeText = async () => {
+      try {
+        // Injeksi script Tesseract.js
+        if (!window.Tesseract) {
+          await new Promise((resolve, reject) => {
+            const script = document.createElement('script');
+            script.src = 'https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js';
+            script.onload = resolve;
+            script.onerror = reject;
+            document.head.appendChild(script);
+          });
+        }
+        
+        // Mulai proses OCR dengan bahasa Indonesia
+        const worker = await window.Tesseract.createWorker('ind');
+        const ret = await worker.recognize(imageUrl);
+        await worker.terminate();
+
+        const lines = ret.data.text.split('\n');
+        const scannedItems = [];
+        
+        // Logika Regex & Filter Pintar
+        lines.forEach((line, index) => {
+          const lowerLine = line.toLowerCase();
+          // Filter out baris yang bukan menu (total, pajak, diskon, dll)
+          if (lowerLine.match(/(total|tax|tunai|kembali|diskon|subtotal|pajak|change|cash)/)) return;
+
+          // Cari harga (match angka ribuan, ex: 15.000, 15,000, atau 15000)
+          const priceMatch = line.match(/\b\d{1,3}([.,]\d{3})+\b|\b\d{4,}\b/);
+          
+          if (priceMatch) {
+            const priceStr = priceMatch[0].replace(/[.,]/g, '');
+            const price = parseInt(priceStr, 10);
+            
+            // Ambil teks sebelum harga sebagai nama menu
+            const nameRaw = line.substring(0, priceMatch.index).trim();
+            const name = nameRaw.replace(/[^a-zA-Z0-9\s]/g, '').trim(); 
+
+            // Validasi: nama harus masuk akal (min 3 huruf) & harga rasional
+            if (name.length >= 3 && price >= 500) {
+              scannedItems.push({
+                id: Date.now() + index,
+                name: name + ' (Scan)',
+                price: price,
+                sharedBy: []
+              });
+            }
+          }
+        });
+
+        if (scannedItems.length > 0) {
+          setItems(prevItems => [...prevItems, ...scannedItems]);
+          showToast(`Berhasil mengekstrak ${scannedItems.length} menu dari struk!`);
+        } else {
+          showToast('Tidak menemukan menu/harga yang jelas. Coba foto ulang.', 'error');
+        }
+      } catch (error) {
+        console.error('OCR Error:', error);
+        showToast('Gagal memindai struk. Pastikan ada koneksi internet.', 'error');
+      } finally {
+        setIsScanning(false);
+        setShowScanner(false);
+        setScannedImage(null);
+      }
+    };
+
+    recognizeText();
+  };
+
   const calculations = useMemo(() => {
     let subtotal = 0;
     const personTotals = {};
@@ -137,7 +214,6 @@ const App = () => {
       discountAmount = subtotal * ((discountValue || 0) / 100);
     } else {
       discountAmount = (discountValue || 0);
-      // Cegah diskon lebih besar dari subtotal
       if (discountAmount > subtotal) discountAmount = subtotal; 
     }
     
@@ -156,10 +232,8 @@ const App = () => {
       people.forEach(p => {
         const proportion = personTotals[p.id].itemTotal / subtotal;
         
-        // Diskon biasanya tetap proporsional agar adil terhadap nominal pesanan
         personTotals[p.id].discountShare = proportion * discountAmount;
         
-        // Pajak, Layanan, dan Ongkir
         if (feeSplitMethod === 'rata') {
           personTotals[p.id].taxShare = taxAmount / peopleCount;
           personTotals[p.id].serviceShare = serviceAmount / peopleCount;
@@ -170,7 +244,6 @@ const App = () => {
           personTotals[p.id].otherShare = proportion * otherAmount;
         }
         
-        // Total Mentah
         let rawTotal = 
           personTotals[p.id].itemTotal - 
           personTotals[p.id].discountShare + 
@@ -178,7 +251,6 @@ const App = () => {
           personTotals[p.id].serviceShare + 
           personTotals[p.id].otherShare;
           
-        // Eksekusi Pembulatan ke atas
         if (roundingTarget > 0) {
           personTotals[p.id].finalTotal = Math.ceil(rawTotal / roundingTarget) * roundingTarget;
         } else {
@@ -205,11 +277,9 @@ const App = () => {
 
   const generateSummaryText = () => {
     let text = `🧾 *Tagihan SplitMate*\n🗓️ ${new Date().toLocaleDateString('id-ID')}\n\n*Rincian per Orang:*\n`;
-    
     calculations.personTotals.forEach(p => {
       text += `👤 ${p.name}: ${formatIDR(p.finalTotal)}\n`;
     });
-
     text += `\n*Ringkasan Total:*\n`;
     text += `- Subtotal: ${formatIDR(calculations.subtotal)}\n`;
     if (calculations.discountAmount > 0) text += `- Diskon: -${formatIDR(calculations.discountAmount)}\n`;
@@ -229,44 +299,28 @@ const App = () => {
 
   const handleCopyText = async () => {
     const text = generateSummaryText();
-    
-    // Metode Modern (Bekerja baik di HTTPS / Localhost)
     if (navigator.clipboard && window.isSecureContext) {
       try {
         await navigator.clipboard.writeText(text);
         showToast('Teks ringkasan berhasil disalin!');
-        return; // Hentikan eksekusi jika sukses
+        return; 
       } catch (err) {
-        console.warn('Metode modern diblokir, mencoba metode alternatif...', err);
-        // Jika gagal (karena diblokir), kode akan berlanjut ke fallback di bawah
+        console.warn('Metode modern gagal, mencoba alternatif...', err);
       }
     }
-
-    // Metode Alternatif (Fallback untuk iframe / preview environment)
     try {
       const textArea = document.createElement('textarea');
       textArea.value = text;
-      
-      // Sembunyikan textarea agar tidak terlihat di UI dan tidak merusak scroll
       textArea.style.position = 'fixed';
-      textArea.style.top = '0';
-      textArea.style.left = '0';
       textArea.style.opacity = '0';
-      
       document.body.appendChild(textArea);
       textArea.focus();
       textArea.select();
-      
       const successful = document.execCommand('copy');
       document.body.removeChild(textArea);
-
-      if (successful) {
-        showToast('Teks berhasil disalin!');
-      } else {
-        showToast('Gagal menyalin teks.', 'error');
-      }
+      if (successful) showToast('Teks berhasil disalin!');
+      else showToast('Gagal menyalin teks.', 'error');
     } catch (err) {
-      console.error('Semua metode copy gagal', err);
       showToast('Browser memblokir fitur copy.', 'error');
     }
   };
@@ -284,31 +338,17 @@ const App = () => {
       peopleCount: people.length,
       peopleData: calculations.personTotals.map(p => ({ name: p.name, total: p.finalTotal }))
     };
-    
     const updatedHistory = [newEntry, ...historyList];
     setHistoryList(updatedHistory);
     localStorage.setItem('splitmate_history', JSON.stringify(updatedHistory));
     showToast('Tagihan berhasil disimpan ke riwayat!');
   };
 
-  const handleImageUpload = (e) => {
-    const file = e.target.files[0];
-    if (file) {
-      const imageUrl = URL.createObjectURL(file);
-      setScannedImage(imageUrl);
-      setIsScanning(true);
-      setTimeout(() => {
-        const mockScannedItems = [
-          { id: Date.now() + 1, name: 'Sate Taichan (Scan)', price: 35000, sharedBy: [] },
-          { id: Date.now() + 2, name: 'Es Kopi Susu (Scan)', price: 18000, sharedBy: [] },
-        ];
-        setItems(prevItems => [...prevItems, ...mockScannedItems]);
-        setIsScanning(false);
-        setShowScanner(false);
-        setScannedImage(null);
-        showToast('Berhasil memindai struk!');
-      }, 3500);
-    }
+  const handleDeleteHistory = (id) => {
+    const updatedHistory = historyList.filter(entry => entry.id !== id);
+    setHistoryList(updatedHistory);
+    localStorage.setItem('splitmate_history', JSON.stringify(updatedHistory));
+    showToast('Riwayat berhasil dihapus!');
   };
 
   return (
@@ -351,7 +391,7 @@ const App = () => {
           <div className="lg:col-span-2 space-y-6">
             
             {/* Bagian 1: Teman */}
-            <section className="bg-white rounded-[2rem] p-6 lg:p-8 shadow-sm border border-green-100 hover:shadow-md transition-shadow duration-300">
+            <section className="bg-white rounded-[2rem] p-6 lg:p-8 shadow-sm border border-green-100">
               <div className="flex items-center gap-3 mb-5">
                 <div className="bg-green-100 p-2 rounded-xl text-green-600">
                   <Users className="w-5 h-5" />
@@ -375,7 +415,7 @@ const App = () => {
 
               <div className="flex flex-wrap gap-2.5">
                 {people.map(person => (
-                  <div key={person.id} className="bg-white text-green-700 px-4 py-2 rounded-full flex items-center gap-2 text-sm font-bold border-2 border-green-100 shadow-sm hover:border-green-300 hover:shadow hover:-translate-y-0.5 transition-all group">
+                  <div key={person.id} className="bg-white text-green-700 px-4 py-2 rounded-full flex items-center gap-2 text-sm font-bold border-2 border-green-100 shadow-sm hover:border-green-300 transition-all group">
                     {person.name}
                     <button onClick={() => removePerson(person.id)} className="text-green-300 hover:text-red-500 transition-colors bg-green-50 group-hover:bg-red-50 rounded-full p-1" title="Hapus">
                       <Trash2 className="w-3.5 h-3.5" />
@@ -387,7 +427,7 @@ const App = () => {
             </section>
 
             {/* Bagian 2: Daftar Pesanan */}
-            <section className="bg-white rounded-[2rem] p-6 lg:p-8 shadow-sm border border-green-100 hover:shadow-md transition-shadow duration-300">
+            <section className="bg-white rounded-[2rem] p-6 lg:p-8 shadow-sm border border-green-100">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between mb-6 gap-4">
                 <div className="flex items-center gap-3">
                   <div className="bg-amber-100 p-2 rounded-xl text-amber-500">
@@ -429,7 +469,7 @@ const App = () => {
                   </div>
                 ) : (
                   items.map(item => (
-                    <div key={item.id} className="bg-white border-2 border-green-50 rounded-[1.5rem] p-5 shadow-sm hover:shadow-lg hover:shadow-green-100/50 hover:border-green-200 transition-all duration-300 group">
+                    <div key={item.id} className="bg-white border-2 border-green-50 rounded-[1.5rem] p-5 shadow-sm hover:shadow-md hover:border-green-200 transition-all duration-300 group">
                       <div className="flex justify-between items-start mb-4">
                         <div>
                           <h3 className="font-bold text-slate-800 text-lg">{item.name}</h3>
@@ -451,7 +491,7 @@ const App = () => {
                                 onClick={() => togglePersonShare(item.id, person.id)}
                                 className={`px-4 py-2 rounded-xl text-sm font-bold flex items-center gap-2 transition-all active:scale-95
                                   ${isSelected 
-                                    ? 'bg-gradient-to-r from-emerald-500 to-green-500 text-white shadow-md shadow-green-500/30 scale-[1.02] -translate-y-0.5' 
+                                    ? 'bg-gradient-to-r from-emerald-500 to-green-500 text-white shadow-md shadow-green-500/30' 
                                     : 'bg-slate-50 text-slate-500 border border-slate-200 hover:bg-green-50 hover:border-green-300 hover:text-green-700'}`}
                               >
                                 {isSelected && <CheckCircle2 className="w-4 h-4" />}
@@ -468,7 +508,7 @@ const App = () => {
             </section>
             
             {/* Bagian 3: Pengaturan Diskon & Biaya */}
-            <section className="bg-white rounded-[2rem] p-6 lg:p-8 shadow-sm border border-green-100 hover:shadow-md transition-shadow duration-300">
+            <section className="bg-white rounded-[2rem] p-6 lg:p-8 shadow-sm border border-green-100">
               <h2 className="text-xl font-bold text-slate-800 mb-6 flex items-center gap-3">
                 <div className="bg-teal-100 p-2 rounded-xl text-teal-600">
                   <Tag className="w-5 h-5" />
@@ -499,12 +539,12 @@ const App = () => {
                   </div>
                 </div>
 
-                {/* Pajak Standar */}
+                {/* Pajak & Servis */}
                 <div className="bg-green-50/50 rounded-[1.5rem] p-5 border-2 border-green-100 focus-within:border-green-300 transition-colors">
                   <label className="block text-sm font-bold text-green-800 mb-3">Pajak & Servis Resto</label>
                   <div className="flex gap-3">
                     <div className="flex-1">
-                      <div className="flex items-center text-xs font-bold text-green-700 mb-1.5">Tax <Percent className="w-3 h-3 mx-1"/></div>
+                      <div className="flex items-center text-xs font-bold text-green-700 mb-1.5">Tax %</div>
                       <input
                         type="number" value={taxPercent || ''}
                         onChange={(e) => setTaxPercent(parseFloat(e.target.value) || 0)}
@@ -512,7 +552,7 @@ const App = () => {
                       />
                     </div>
                     <div className="flex-1">
-                      <div className="flex items-center text-xs font-bold text-green-700 mb-1.5">Service <Percent className="w-3 h-3 mx-1"/></div>
+                      <div className="flex items-center text-xs font-bold text-green-700 mb-1.5">Service %</div>
                       <input
                         type="number" value={servicePercent || ''}
                         onChange={(e) => setServicePercent(parseFloat(e.target.value) || 0)}
@@ -522,7 +562,7 @@ const App = () => {
                   </div>
                 </div>
 
-                {/* Biaya Lainnya (Custom) */}
+                {/* Biaya Tambahan (Ongkir) */}
                 <div className="bg-teal-50/50 rounded-[1.5rem] p-5 border-2 border-teal-100 md:col-span-2 focus-within:border-teal-300 transition-colors">
                   <label className="block text-sm font-bold text-teal-800 mb-3">Biaya Tambahan Lain (Ongkir / Parkir)</label>
                   <div className="flex flex-col sm:flex-row gap-3">
@@ -530,7 +570,7 @@ const App = () => {
                       type="text"
                       value={otherFeeName}
                       onChange={(e) => setOtherFeeName(e.target.value)}
-                      placeholder="Nama Biaya (ex: Gojek)"
+                      placeholder="Nama Biaya (ex: Ongkir)"
                       className="flex-1 bg-white border border-teal-200 rounded-xl px-4 py-2.5 font-bold focus:outline-none focus:ring-2 focus:ring-teal-500"
                     />
                     <div className="flex gap-2 flex-1">
@@ -553,7 +593,7 @@ const App = () => {
                   </div>
                 </div>
 
-                {/* Opsi Pengaturan Tambahan (Pembulatan & Metode Bagi) */}
+                {/* Pengaturan Pembulatan */}
                 <div className="bg-slate-50 rounded-[1.5rem] p-5 border-2 border-slate-100 md:col-span-2">
                   <h3 className="text-sm font-bold text-slate-700 mb-4 flex items-center gap-2">
                     <Settings2 className="w-5 h-5 text-slate-400" /> Mode Perhitungan
@@ -585,14 +625,13 @@ const App = () => {
                     </div>
                   </div>
                 </div>
-
               </div>
             </section>
           </div>
 
-          {/* KOLOM KANAN: Struk/Ringkasan */}
+          {/* KOLOM KANAN: Struk/Ringkasan (Desain Dark Green) */}
           <div className="lg:col-span-1">
-            <div className="bg-gradient-to-b from-teal-950 to-green-950 rounded-[2.5rem] p-6 shadow-2xl text-slate-100 sticky top-6 border border-green-900/50">
+            <div className="bg-[#1a3a30] rounded-[2.5rem] p-6 shadow-2xl text-slate-100 sticky top-6">
               <div className="flex items-center justify-between mb-8 border-b border-white/10 pb-5">
                 <div className="flex items-center gap-3 text-emerald-400">
                   <div className="bg-emerald-500/20 p-2 rounded-xl">
@@ -617,10 +656,10 @@ const App = () => {
                   </div>
                 ) : (
                   calculations.personTotals.map((person, index) => (
-                    <div key={index} className="bg-white/5 hover:bg-white/10 backdrop-blur-md p-5 rounded-[1.5rem] border border-white/10 relative overflow-hidden transition-colors group">
-                      <div className="absolute top-0 left-0 w-1.5 h-full bg-gradient-to-b from-green-400 to-emerald-500"></div>
-                      <h3 className="font-bold text-xl mb-3 text-white group-hover:text-emerald-300 transition-colors">{person.name}</h3>
-                      <div className="space-y-1.5 text-sm text-white/60 font-medium">
+                    <div key={index} className="bg-[#24473d] p-5 rounded-[1.5rem] border border-[#2e574a] relative overflow-hidden">
+                      <div className="absolute top-0 left-0 w-1.5 h-full bg-emerald-500"></div>
+                      <h3 className="font-bold text-xl mb-3 text-white">{person.name}</h3>
+                      <div className="space-y-1.5 text-sm text-emerald-100/70 font-medium">
                         <div className="flex justify-between">
                           <span>Pesanan:</span> <span>{formatIDR(person.itemTotal)}</span>
                         </div>
@@ -630,15 +669,15 @@ const App = () => {
                           </div>
                         )}
                         {(person.taxShare > 0 || person.serviceShare > 0 || person.otherShare > 0) && (
-                          <div className="flex justify-between text-xs mt-2 pt-2 border-t border-white/10">
+                          <div className="flex justify-between">
                             <span>Biaya Tambahan:</span>
                             <span>+{formatIDR(person.taxShare + person.serviceShare + person.otherShare)}</span>
                           </div>
                         )}
                       </div>
-                      <div className="mt-4 pt-4 border-t border-white/10 flex justify-between items-end">
+                      <div className="mt-4 pt-4 border-t border-[#376858] flex justify-between items-end">
                         <span className="font-bold text-white/70">Total Transfer:</span>
-                        <span className="font-black text-emerald-400 text-2xl drop-shadow-md">{formatIDR(person.finalTotal)}</span>
+                        <span className="font-black text-emerald-400 text-2xl">{formatIDR(person.finalTotal)}</span>
                       </div>
                     </div>
                   ))
@@ -646,13 +685,13 @@ const App = () => {
               </div>
 
               {/* Total Keseluruhan (Struk) */}
-              <div className="bg-black/30 p-6 rounded-[1.5rem] border border-white/5 text-sm font-medium space-y-2 mb-8 backdrop-blur-sm">
+              <div className="bg-[#112620] p-6 rounded-[1.5rem] border border-[#24473d] text-sm font-medium space-y-2 mb-8">
                 <div className="flex justify-between text-white/60">
                   <span>Subtotal:</span> <span>{formatIDR(calculations.subtotal)}</span>
                 </div>
                 {calculations.discountAmount > 0 && (
                   <div className="flex justify-between text-lime-400">
-                    <span>Total Diskon:</span> <span>-{formatIDR(calculations.discountAmount)}</span>
+                    <span>Diskon:</span> <span>-{formatIDR(calculations.discountAmount)}</span>
                   </div>
                 )}
                 {calculations.taxAmount > 0 && (
@@ -677,7 +716,7 @@ const App = () => {
                   </div>
                 )}
 
-                <div className="border-t-2 border-dashed border-white/20 pt-4 mt-4 flex flex-col items-center justify-center text-center gap-1">
+                <div className="border-t-2 border-dashed border-[#2e574a] pt-4 mt-4 flex flex-col items-center justify-center text-center gap-1">
                   <span className="font-bold text-emerald-200/80 tracking-widest text-xs uppercase">Grand Total Struk</span>
                   <span className="font-black text-3xl text-white drop-shadow-lg">{formatIDR(calculations.grandTotal)}</span>
                 </div>
@@ -688,14 +727,14 @@ const App = () => {
                 <button 
                   onClick={handleShareWhatsApp}
                   disabled={calculations.grandTotal === 0}
-                  className="w-full bg-gradient-to-r from-emerald-500 to-green-500 hover:from-emerald-400 hover:to-green-400 disabled:opacity-50 disabled:cursor-not-allowed text-white py-4 rounded-2xl font-bold flex items-center justify-center gap-2 active:scale-95 transition-all shadow-lg shadow-green-500/30"
+                  className="w-full bg-[#00d26a] hover:bg-[#00b85c] disabled:opacity-50 disabled:cursor-not-allowed text-white py-4 rounded-2xl font-bold flex items-center justify-center gap-2 active:scale-95 transition-all shadow-lg"
                 >
                   <MessageCircle className="w-5 h-5" /> Kirim Tagihan via WA
                 </button>
                 <button 
                   onClick={handleCopyText}
                   disabled={calculations.grandTotal === 0}
-                  className="w-full bg-white/10 hover:bg-white/20 disabled:opacity-50 disabled:cursor-not-allowed text-white py-3.5 rounded-2xl font-bold flex items-center justify-center gap-2 active:scale-95 transition-all border border-white/10"
+                  className="w-full bg-[#24473d] hover:bg-[#2e574a] disabled:opacity-50 disabled:cursor-not-allowed text-white py-3.5 rounded-2xl font-bold flex items-center justify-center gap-2 active:scale-95 transition-all border border-[#376858]"
                 >
                   <Copy className="w-5 h-5" /> Salin Teks
                 </button>
@@ -726,7 +765,12 @@ const App = () => {
                     <div key={entry.id} className="border-2 border-green-50 rounded-2xl p-5 bg-white hover:border-green-200 hover:shadow-md transition-all">
                       <div className="flex justify-between items-start mb-3">
                         <h4 className="font-bold text-lg text-slate-800">{entry.title}</h4>
-                        <span className="bg-slate-100 text-slate-600 px-3 py-1 rounded-lg text-xs font-bold">{new Date(entry.date).toLocaleDateString()}</span>
+                        <div className="flex items-center gap-2">
+                          <span className="bg-slate-100 text-slate-600 px-3 py-1 rounded-lg text-xs font-bold">{new Date(entry.date).toLocaleDateString()}</span>
+                          <button onClick={() => handleDeleteHistory(entry.id)} className="text-red-400 hover:text-red-600 bg-red-50 hover:bg-red-100 p-1.5 rounded-lg transition-colors" title="Hapus Riwayat">
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </div>
                       </div>
                       <div className="text-sm font-bold text-green-600 mb-4 flex items-center gap-1.5">
                         <Users className="w-4 h-4"/> {entry.peopleCount} Orang Patungan
@@ -751,7 +795,7 @@ const App = () => {
           </div>
         )}
 
-        {/* Modal OCR Scanner */}
+        {/* Modal OCR Scanner Nyata */}
         {showScanner && (
           <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-50 flex items-center justify-center p-4 animate-in fade-in duration-200">
             <div className="bg-white rounded-[2.5rem] p-8 w-full max-w-md shadow-2xl relative animate-in zoom-in-95 duration-300">
@@ -770,8 +814,8 @@ const App = () => {
                   <div className="bg-white p-4 rounded-full shadow-md mb-4 group-hover:scale-110 group-hover:shadow-lg transition-transform duration-300 text-emerald-500">
                     <Upload className="w-8 h-8" />
                   </div>
-                  <span className="text-lg font-extrabold text-emerald-700">Pilih Foto / Buka Kamera</span>
-                  <span className="text-sm font-medium text-emerald-500/70 mt-1">Otomatis deteksi harga & menu</span>
+                  <span className="text-lg font-extrabold text-emerald-700">Pilih Foto / Kamera</span>
+                  <span className="text-sm font-medium text-emerald-500/70 mt-1">Otomatis deteksi teks dari gambar</span>
                   <input type="file" accept="image/*" capture="environment" className="hidden" onChange={handleImageUpload} />
                 </label>
               ) : (
@@ -781,8 +825,8 @@ const App = () => {
                     {isScanning && (
                       <div className="absolute inset-0 flex flex-col items-center justify-center bg-slate-900/80 backdrop-blur-md">
                         <Loader2 className="w-12 h-12 text-emerald-400 animate-spin mb-4" />
-                        <span className="text-white font-bold text-lg">Mengekstrak Menu...</span>
-                        <p className="text-emerald-200/70 text-sm mt-1">Tunggu sebentar ya 😉</p>
+                        <span className="text-white font-bold text-lg">Membaca Teks Struk...</span>
+                        <p className="text-emerald-200/70 text-sm mt-1">AI Tesseract sedang bekerja 🤖</p>
                         <div className="w-48 h-2 bg-white/10 rounded-full mt-6 overflow-hidden relative">
                           <div className="absolute top-0 left-0 h-full bg-gradient-to-r from-emerald-400 to-green-500 w-full animate-pulse rounded-full"></div>
                         </div>
