@@ -4,6 +4,7 @@ import {
   UserPlus, Utensils, Camera, Loader2, X, Upload, Share2, Copy, 
   History, Save, Tag, DollarSign, MessageCircle, Check, Settings2
 } from 'lucide-react';
+import { Analytics } from '@vercel/analytics/react';
 
 const App = () => {
   // State Data Utama
@@ -796,6 +797,7 @@ const App = () => {
         )}
 
       </div>
+      <Analytics />
     </div>
   );
 };
